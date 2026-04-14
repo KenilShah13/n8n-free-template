@@ -1,0 +1,233 @@
+{
+  "name": "Error Handler + Retry Pattern",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "manual-trigger",
+      "name": "Manual Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [0, 0]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Simulated API call that might fail\n// Replace this with your actual HTTP Request or other nodes\n\nconst input = $input.first().json;\nconst attemptNumber = input.attemptNumber || 1;\nconst maxAttempts = input.maxAttempts || 3;\n\n// Simulate random failure (remove this in production)\nconst shouldFail = Math.random() < 0.5 && attemptNumber < maxAttempts;\n\nif (shouldFail) {\n  throw new Error(`Simulated API failure on attempt ${attemptNumber}`);\n}\n\n// Success case\nreturn [{\n  json: {\n    success: true,\n    attemptNumber: attemptNumber,\n    result: 'Operation completed successfully',\n    completedAt: new Date().toISOString()\n  }\n}];"
+      },
+      "id": "main-operation",
+      "name": "Main Operation",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [220, 0],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Error handler - processes failed operations\nconst error = $input.first().json;\nconst attemptNumber = error.attemptNumber || 1;\nconst maxAttempts = error.maxAttempts || 3;\n\nconsole.log(`Error on attempt ${attemptNumber}: ${error.message || 'Unknown error'}`);\n\nreturn [{\n  json: {\n    shouldRetry: attemptNumber < maxAttempts,\n    attemptNumber: attemptNumber,\n    nextAttempt: attemptNumber + 1,\n    maxAttempts: maxAttempts,\n    errorMessage: error.message || 'Unknown error',\n    errorTime: new Date().toISOString(),\n    backoffSeconds: Math.pow(2, attemptNumber) // Exponential backoff: 2, 4, 8 seconds\n  }\n}];"
+      },
+      "id": "handle-error",
+      "name": "Handle Error",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [440, 150]
+    },
+    {
+      "parameters": {
+        "mode": "rules",
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.shouldRetry }}",
+                    "rightValue": true,
+                    "operator": {
+                      "type": "boolean",
+                      "operation": "equals"
+                    }
+                  }
+                ]
+              },
+              "renameOutput": true,
+              "outputKey": "Retry"
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "extra"
+        }
+      },
+      "id": "retry-decision",
+      "name": "Should Retry?",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3,
+      "position": [660, 150]
+    },
+    {
+      "parameters": {
+        "amount": "={{ $json.backoffSeconds }}",
+        "unit": "seconds"
+      },
+      "id": "wait-backoff",
+      "name": "Wait (Backoff)",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [880, 100]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Prepare for retry attempt\nconst input = $input.first().json;\n\nreturn [{\n  json: {\n    attemptNumber: input.nextAttempt,\n    maxAttempts: input.maxAttempts,\n    previousError: input.errorMessage,\n    retryStartedAt: new Date().toISOString()\n  }\n}];"
+      },
+      "id": "prep-retry",
+      "name": "Prepare Retry",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1100, 100]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Final failure handler - all retries exhausted\nconst input = $input.first().json;\n\nconsole.log(`FINAL FAILURE after ${input.maxAttempts} attempts`);\nconsole.log(`Last error: ${input.errorMessage}`);\n\n// Add your alerting logic here:\n// - Send Slack alert\n// - Send email\n// - Create incident ticket\n// - Log to monitoring system\n\nreturn [{\n  json: {\n    status: 'failed',\n    finalError: input.errorMessage,\n    totalAttempts: input.maxAttempts,\n    failedAt: new Date().toISOString(),\n    action: 'Manual intervention required'\n  }\n}];"
+      },
+      "id": "final-failure",
+      "name": "Final Failure",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [880, 250]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Success handler\nconst input = $input.first().json;\n\nconsole.log(`SUCCESS on attempt ${input.attemptNumber}`);\n\nreturn [{\n  json: {\n    status: 'success',\n    result: input.result,\n    attempts: input.attemptNumber,\n    completedAt: input.completedAt\n  }\n}];"
+      },
+      "id": "success-handler",
+      "name": "Success",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [440, -100]
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "id": "no-op-end",
+      "name": "End",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [1100, 0]
+    }
+  ],
+  "connections": {
+    "Manual Trigger": {
+      "main": [
+        [
+          {
+            "node": "Main Operation",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Main Operation": {
+      "main": [
+        [
+          {
+            "node": "Success",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Handle Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Handle Error": {
+      "main": [
+        [
+          {
+            "node": "Should Retry?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Should Retry?": {
+      "main": [
+        [
+          {
+            "node": "Wait (Backoff)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Final Failure",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait (Backoff)": {
+      "main": [
+        [
+          {
+            "node": "Prepare Retry",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Retry": {
+      "main": [
+        [
+          {
+            "node": "Main Operation",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Success": {
+      "main": [
+        [
+          {
+            "node": "End",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Final Failure": {
+      "main": [
+        [
+          {
+            "node": "End",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "meta": {
+    "templateId": "n8n-templates-pack-05",
+    "templateVersion": "1.0.0",
+    "n8nVersion": "1.30+"
+  },
+  "pinData": {},
+  "versionId": "1"
+}
